@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: rhysd/action-setup@v1
+        with:
+          version: latest
+      - name: actionlint
+        run: actionlint -color=false
+      - name: install
+        run: bun install --frozen-lockfile
+      - name: test
+        run: bun test
+      - name: verify dist matches src
+        run: |
+          before=$(sha256sum dist/main.js | cut -d' ' -f1)
+          bun run build
+          after=$(sha256sum dist/main.js | cut -d' ' -f1)
+          if [ "$before" != "$after" ]; then
+            echo "dist/main.js is stale — rebuild and commit dist"
+            exit 1
+          fi
+      - name: smoke test the action on a GitHub-hosted runner
+        uses: ./
+        id: setup
+      - name: the smoke test is a harmless no-op here
+        run: |
+          if [ "${{ steps.setup.outputs.is-paddock }}" != "false" ]; then
+            echo "expected is-paddock=false on a GitHub-hosted runner, got '${{ steps.setup.outputs.is-paddock }}'"
+            exit 1
+          fi

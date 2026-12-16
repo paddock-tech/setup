@@ -1,0 +1,43 @@
+name: Paddock setup
+description: Print a Paddock job summary — runner, cache, cost and right-size suggestion; a no-op on other runners
+author: Paddock
+inputs:
+  token:
+    description: Optional Paddock API key (flex_…) for the cost and right-size sections. Never logged. Without it the action reports only what the runner itself carries.
+    required: false
+    default: ''
+  api-base:
+    description: Paddock API base URL
+    required: false
+    default: https://app.paddock.tech
+  summary:
+    description: Write the job summary section (true/false)
+    required: false
+    default: 'true'
+outputs:
+  is-paddock:
+    description: true when this job is running on a Paddock runner
+  runner-name:
+    description: The runner name the job reports, when GitHub provides one
+  image:
+    description: The runner image from the runner's .setup_info, when present
+  shape-cpu:
+    description: Detected vCPU count, when the runner reports one
+  shape-mem-gib:
+    description: Detected memory in GiB, when the runner reports one
+  shape-disk-gib:
+    description: Detected disk in GiB, when the runner reports one
+  cost-micros:
+    description: Provisional cost so far in micro-units, when the API answered
+  cost-final:
+    description: true when cost-micros is final, false while provisional, empty when unknown
+  suggested-label:
+    description: The right-size suggestion label from the API, when one exists
+  job-url:
+    description: Link to this job in Paddock, when it can be resolved
+runs:
+  using: node24
+  main: dist/main.js
+branding:
+  icon: server
+  color: blue

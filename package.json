@@ -1,0 +1,13 @@
+{
+  "name": "paddock-setup-action",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Detect a Paddock runner and write its identity, cache hint, cost and right-size suggestion to the job summary",
+  "scripts": {
+    "test": "bun test",
+    "build": "bun build ./src/main.ts --target=node --format=cjs --outdir=dist"
+  },
+  "dependencies": {
+    "@actions/core": "^3.0.1"
+  }
+}
