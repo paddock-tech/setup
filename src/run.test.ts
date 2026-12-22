@@ -94,7 +94,6 @@ function githubEnv(overrides: Record<string, string> = {}): Record<string, strin
     GITHUB_JOB: 'build',
     GITHUB_RUN_ID: '123456789',
     GITHUB_RUN_ATTEMPT: '1',
-    GITHUB_JOB_ID: '987654321',
     RUNNER_NAME: 'flex-runner-7',
     RUNNER_OS: 'Linux',
     IMAGE_OS: 'ubuntu24',
@@ -250,6 +249,9 @@ describe('formatMicros', () => {
 const runRowJson = {
   id: 987654321,
   run_id: 123456789,
+  run_attempt: 1,
+  workflow_file: '.github/workflows/ci.yml',
+  job: 'build',
   billed_seconds: 612,
   cost_micros: 1_234_567,
   cost_final: false,
@@ -267,7 +269,7 @@ const usageJobJson = {
     suggested: { cpu: 4, mem_gib: 12 },
     held_by: '',
     saving_micros: 500_000,
-    label: 'flex/cpu=4/mem=12gi',
+    label: 'paddock/cpu=4/mem=12gi',
     measurements: {
       runs: 12,
       since: '2026-12-01T00:00:00Z',
@@ -300,7 +302,6 @@ describe('fetchApiData', () => {
     job: 'build',
     runId: '123456789',
     runAttempt: '1',
-    jobId: '987654321',
   }
 
   test('finds this run in the list and reads the usage job', async () => {
@@ -319,11 +320,34 @@ describe('fetchApiData', () => {
     if (result.ok) {
       expect(result.run?.id).toBe(987654321)
       expect(result.run?.costFinal).toBe(false)
-      expect(result.usage?.suggestion?.label).toBe('flex/cpu=4/mem=12gi')
+      expect(result.usage?.suggestion?.label).toBe('paddock/cpu=4/mem=12gi')
       expect(result.usage?.suggestion?.suggested).toEqual({ cpu: 4, mem_gib: 12 })
     }
     expect(calls.some((url) => url.includes('repo=acme%2Fweb'))).toBe(true)
-    expect(calls.some((url) => url.includes('workflow=CI'))).toBe(true)
+    // The usage endpoint keys on the workflow file and the job name Paddock stored,
+    // not on GITHUB_WORKFLOW (a display name).
+    expect(calls.some((url) => url.includes('workflow=.github%2Fworkflows%2Fci.yml') && url.includes('job=build'))).toBe(true)
+  })
+
+  const matrix = [
+    { ...runRowJson, id: 1, job: 'test (a)', cost_micros: 1 },
+    { ...runRowJson, id: 2, job: 'build', cost_micros: 2 },
+    { ...runRowJson, id: 3, job: 'build', run_attempt: 2, cost_micros: 3 },
+  ]
+  const matrixFetch = () => jsonFetch({ 'https://app.paddock.tech/api/v1/jobs?': { status: 200, body: { jobs: matrix } } })
+  const inputs = { token: 'flex_test', apiBase: 'https://app.paddock.tech', summary: true }
+
+  test('in a run with several jobs it takes this job of this attempt', async () => {
+    const result = await fetchApiData(makeDeps({ fetch: matrixFetch() }).deps, inputs, identity)
+    expect(result.ok && result.run?.id).toBe(2)
+  })
+
+  test('when it cannot tell which job this is, it shows no cost rather than another job\'s', async () => {
+    const result = await fetchApiData(makeDeps({ fetch: matrixFetch() }).deps, inputs, { ...identity, job: 'test' })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.reason).toContain('several jobs')
+    }
   })
 
   test('a run list without this run is ok with run null', async () => {
@@ -391,7 +415,7 @@ describe('main', () => {
     expect(actions.summaries).toEqual([])
   })
 
-  test('on a Paddock runner without a token it reports identity and cache, and skips cost honestly', async () => {
+  test('on a Paddock runner without a token it reports identity and skips cost honestly', async () => {
     const actions = fakeActions({ token: '', summary: 'true' })
     const { deps } = makeDeps({
       env: { ...githubEnv(), FLEX_RELAY_URL: 'https://relay.paddock.tech/', FLEX_CACHE_TOKEN: 'fct-x' },
@@ -404,15 +428,16 @@ describe('main', () => {
     expect(actions.outputs['is-paddock']).toBe('true')
     expect(actions.outputs['runner-name']).toBe('flex-runner-7')
     expect(actions.outputs['image']).toBe('ubuntu-24.04')
-    expect(actions.outputs['job-url']).toBe('https://app.paddock.tech/jobs/run?id=987654321')
+    expect(actions.outputs['job-url']).toBe('')
     expect(actions.summaries.length).toBe(1)
     const summary = actions.summaries[0]
     expect(summary).toContain('## Paddock runner')
     expect(summary).toContain('ubuntu-24.04')
-    expect(summary).toContain('paddock-tech/cache@v1')
+    // The step cannot know whether the Paddock cache service is on: it says nothing about it.
+    expect(summary.toLowerCase()).not.toContain('cache')
     expect(summary).toContain('Provisional cost is not available')
-    expect(summary).toContain('[View this job in Paddock](https://app.paddock.tech/jobs/run?id=987654321)')
-    expect(summary).toContain('[GitHub job](https://github.com/acme/web/actions/runs/123456789/job/987654321)')
+    expect(summary).not.toContain('View this job in Paddock')
+    expect(summary).toContain('[GitHub run](https://github.com/acme/web/actions/runs/123456789)')
     expect(summary).not.toContain('MARKER')
     expect(actions.failures).toEqual([])
   })
@@ -426,19 +451,22 @@ describe('main', () => {
       actions: actions.api,
       fetch: jsonFetch({
         'https://app.paddock.tech/api/v1/jobs?': { status: 200, body: { jobs: [runRowJson] } },
-        'https://app.paddock.tech/api/v1/usage/job?': { status: 200, body: usageJobJson },
+        'https://app.paddock.tech/api/v1/usage/job?': { status: 200, body: { ...usageJobJson, cost_micros: 99_000_000, billed_seconds: 90_000 } },
       }),
     })
     await main(deps)
     expect(actions.outputs['is-paddock']).toBe('true')
+    expect(actions.summaries[0]).not.toContain('$99.00')
     expect(actions.outputs['cost-micros']).toBe('1234567')
     expect(actions.outputs['cost-final']).toBe('false')
-    expect(actions.outputs['suggested-label']).toBe('flex/cpu=4/mem=12gi')
+    expect(actions.outputs['suggested-label']).toBe('paddock/cpu=4/mem=12gi')
+    expect(actions.outputs['job-url']).toBe('https://app.paddock.tech/jobs/run?id=987654321')
     expect(actions.summaries.length).toBe(1)
     const summary = actions.summaries[0]
+    expect(summary).toContain('[View this job in Paddock](https://app.paddock.tech/jobs/run?id=987654321)')
     expect(summary).toContain('$1.23')
     expect(summary).toContain('(provisional')
-    expect(summary).toContain('flex/cpu=4/mem=12gi')
+    expect(summary).toContain('paddock/cpu=4/mem=12gi')
     expect(summary).toContain('$0.50')
     expect(summary).not.toContain('SECRET')
     expect(summary).not.toContain('MARKER')
@@ -514,7 +542,6 @@ describe('buildSummary honesty', () => {
         job: 'build',
         runId: '123456789',
         runAttempt: '1',
-        jobId: '987654321',
       },
       githubUrl: '',
       apiBase: 'https://app.paddock.tech',

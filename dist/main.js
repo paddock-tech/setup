@@ -18363,6 +18363,9 @@ function parseRunRow(value) {
   return {
     id,
     runId: int(row.run_id),
+    runAttempt: int(row.run_attempt),
+    workflowFile: str(row.workflow_file),
+    job: str(row.job),
     billedSeconds: int(row.billed_seconds),
     costMicros: int(row.cost_micros),
     costFinal: row.cost_final === true
@@ -18418,18 +18421,16 @@ function githubIdentity(env) {
   return {
     serverUrl: (env.GITHUB_SERVER_URL ?? "https://github.com").trim().replace(/\/+$/, ""),
     repository: (env.GITHUB_REPOSITORY ?? "").trim(),
-    workflow: (env.GITHUB_WORKFLOW ?? "").trim(),
     job: (env.GITHUB_JOB ?? "").trim(),
     runId: (env.GITHUB_RUN_ID ?? "").trim(),
-    runAttempt: (env.GITHUB_RUN_ATTEMPT ?? "").trim(),
-    jobId: (env.GITHUB_JOB_ID ?? env.GITHUB_RUN_ID ?? "").trim()
+    runAttempt: (env.GITHUB_RUN_ATTEMPT ?? "").trim()
   };
 }
-function githubJobUrl(identity) {
-  if (identity.repository === "" || identity.runId === "" || identity.jobId === "") {
+function githubRunUrl(identity) {
+  if (identity.repository === "" || identity.runId === "") {
     return "";
   }
-  return `${identity.serverUrl}/${identity.repository}/actions/runs/${identity.runId}/job/${identity.jobId}`;
+  return `${identity.serverUrl}/${identity.repository}/actions/runs/${identity.runId}`;
 }
 function splitRepo(repository) {
   const parts = repository.split("/");
@@ -18490,24 +18491,23 @@ async function fetchApiData(deps, inputs, identity) {
   if (!Array.isArray(jobsRaw)) {
     return { ok: false, reason: "the Paddock API answer had no jobs list" };
   }
-  let run = null;
-  for (const entry of jobsRaw) {
-    const row = parseRunRow(entry);
-    if (row !== null && row.runId === runId) {
-      run = row;
-      break;
-    }
-  }
-  if (run === null) {
+  const attempt = Number.parseInt(identity.runAttempt, 10);
+  const sameRun = jobsRaw.map(parseRunRow).filter((row) => row !== null && row.runId === runId && (!attempt || row.runAttempt === attempt));
+  if (sameRun.length === 0) {
     return { ok: true, run: null, usage: null };
+  }
+  const named = sameRun.filter((row) => row.job === identity.job);
+  const run = named.length === 1 ? named[0] : sameRun.length === 1 ? sameRun[0] : undefined;
+  if (run === undefined) {
+    return { ok: false, reason: "this run has several jobs and this step cannot tell which one it is in" };
   }
   let usageStatus;
   let usageBody;
   try {
     const workflowParams = new URLSearchParams({
       repo: identity.repository,
-      workflow: identity.workflow,
-      job: identity.job
+      workflow: run.workflowFile,
+      job: run.job
     });
     const page = await apiGet(deps, `${base}/api/v1/usage/job?${workflowParams.toString()}`, inputs.token);
     usageStatus = page.status;
@@ -18566,7 +18566,7 @@ function buildSummary(input) {
   lines.push("");
   lines.push("| | |");
   lines.push("|---|---|");
-  const runnerName = detection.runnerName !== "" ? detection.runnerName : identity.jobId !== "" ? `job ${identity.jobId}` : "this runner";
+  const runnerName = detection.runnerName !== "" ? detection.runnerName : "this runner";
   lines.push(`| Runner | ${escapeCell(runnerName)} |`);
   if (detection.image !== "") {
     lines.push(`| Image | ${escapeCell(detection.image)} |`);
@@ -18583,31 +18583,14 @@ function buildSummary(input) {
     lines.push(`| GitHub run | ${escapeCell(identity.runId)} |`);
   }
   lines.push("");
-  lines.push("### Cache");
-  lines.push("");
-  if (detection.cacheReady) {
-    lines.push(`Paddock cache is ready on this runner (\`${escapeCell(detection.cacheHelper)}\`). Add a step to use it:`);
-    lines.push("");
-    lines.push("```yaml");
-    lines.push("- uses: paddock-tech/cache@v1");
-    lines.push("  with:");
-    lines.push("    path: ~/.cache");
-    lines.push("    key: deps-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}");
-    lines.push("```");
-  } else if (detection.isPaddock) {
-    lines.push("This is a Paddock runner, but the cache helper or its token is not visible to this step, so the cache cannot be used from here.");
-  } else {
-    lines.push("No Paddock cache is visible in this job. Use `paddock-tech/cache` to enable the Paddock cache.");
-  }
-  lines.push("");
   lines.push("### Cost");
   lines.push("");
   if (run !== null) {
     const currency = usage?.currency ?? "";
-    const costMicros = usage?.costMicros ?? run.costMicros;
+    const costMicros = run.costMicros;
     const final = run.costFinal;
     const costText = currency !== "" ? formatMicros(costMicros, currency) : `${costMicros} micro-units`;
-    const billedSeconds = usage?.billedSeconds ?? run.billedSeconds;
+    const billedSeconds = run.billedSeconds;
     const parts = [`${costText} ${final ? "(final)" : "(provisional — still running)"}`];
     if (billedSeconds > 0) {
       parts.push(`billed ${formatSeconds(billedSeconds)}`);
@@ -18651,13 +18634,13 @@ function buildSummary(input) {
     }
   }
   lines.push("");
-  const jobUrl = identity.jobId !== "" ? paddockJobUrl(apiBase, identity.jobId) : "";
+  const jobUrl = run !== null ? paddockJobUrl(apiBase, String(run.id)) : "";
   const links = [];
   if (jobUrl !== "") {
     links.push(`[View this job in Paddock](${jobUrl})`);
   }
   if (githubUrl !== "") {
-    links.push(`[GitHub job](${githubUrl})`);
+    links.push(`[GitHub run](${githubUrl})`);
   }
   if (links.length > 0) {
     lines.push(links.join(" · "));
@@ -18673,7 +18656,7 @@ async function main(deps) {
   const inputs = readInputs(deps.actions);
   const detection = detectRunner(deps);
   const identity = gitHubIdentityOf(deps);
-  const githubUrl = githubJobUrl(identity);
+  const githubUrl = githubRunUrl(identity);
   maskSecrets(deps, [inputs.token, deps.env.FLEX_CACHE_TOKEN ?? ""]);
   deps.actions.setOutput("is-paddock", detection.isPaddock ? "true" : "false");
   deps.actions.setOutput("runner-name", detection.runnerName);
@@ -18701,9 +18684,8 @@ async function main(deps) {
       deps.actions.warning(`Paddock API lookup failed: ${result.reason}`);
     }
   }
-  const jobUrl = identity.jobId !== "" ? paddockJobUrl(inputs.apiBase, identity.jobId) : "";
-  deps.actions.setOutput("job-url", jobUrl);
-  deps.actions.setOutput("cost-micros", run !== null ? String(usage?.costMicros ?? run.costMicros) : "");
+  deps.actions.setOutput("job-url", run !== null ? paddockJobUrl(inputs.apiBase, String(run.id)) : "");
+  deps.actions.setOutput("cost-micros", run !== null ? String(run.costMicros) : "");
   deps.actions.setOutput("cost-final", run !== null ? run.costFinal ? "true" : "false" : "");
   const suggestion = usage?.suggestion ?? null;
   deps.actions.setOutput("suggested-label", suggestion !== null && suggestion.state === "suggested" ? suggestion.label : "");

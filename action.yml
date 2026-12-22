@@ -1,5 +1,5 @@
 name: Paddock setup
-description: Print a Paddock job summary — runner, cache, cost and right-size suggestion; a no-op on other runners
+description: Print a Paddock job summary with the runner, the job's cost and a right-size suggestion; does nothing on other runners
 author: Paddock
 inputs:
   token:
